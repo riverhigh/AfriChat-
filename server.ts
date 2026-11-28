@@ -1084,6 +1084,7 @@ const DEFAULT_FEATURE_FLAGS = {
   voiceNotes: true,
   ajo: true,
   payroll: true,
+  testMyApp: true,
 };
 
 const DEFAULT_CMS_DATA = {
@@ -1226,6 +1227,7 @@ const ADMIN_SYS_ESCROWS_KEY = '__agc_sys_escrows__';
 const ADMIN_SYS_WALLETS_KEY = '__agc_sys_wallets__';
 const ADMIN_SYS_GAME_ESCROWS_KEY = '__agc_sys_game_escrows__';
 const ADMIN_SYS_TASKS_KEY = '__agc_sys_task_bounties__';
+const ADMIN_SYS_APP_TESTS_KEY = '__agc_sys_app_tests__';
 const ADMIN_SYS_LEDGER_KEY = '__agc_sys_ledger__';
 const ADMIN_SYS_PETS_KEY = '__agc_sys_pets__';
 const ADMIN_SYS_AFRIBOOKS_KEY = '__agc_sys_afribooks__';
@@ -1364,6 +1366,7 @@ let syncEscrowsFromSupabaseHook: ((slice: any) => void) | null = null;
 let syncWalletsFromSupabaseHook: ((slice: any) => void) | null = null;
 let syncGameEscrowsFromSupabaseHook: ((slice: any) => void) | null = null;
 let syncTasksFromSupabaseHook: ((slice: any) => void) | null = null;
+let syncAppTestsFromSupabaseHook: ((slice: any) => void) | null = null;
 let syncLedgerFromSupabaseHook: ((slice: any) => void) | null = null;
 
 let initialSupabaseSyncDone = false;
@@ -1374,7 +1377,7 @@ async function syncAdminStateFromSupabase() {
     // Ensure registry users are populated before applying user overrides
     await syncUsersFromSupabase().catch(() => {});
 
-    const [cfgSlice, cmsSlice, usersSlice, storesSlice, aiSlice, profsSlice, escrowsSlice, walletsSlice, gameEscrowsSlice, tasksSlice, ledgerSlice] = await Promise.all([
+    const [cfgSlice, cmsSlice, usersSlice, storesSlice, aiSlice, profsSlice, escrowsSlice, walletsSlice, gameEscrowsSlice, tasksSlice, appTestsSlice, ledgerSlice] = await Promise.all([
       fetchSupabaseAdminSlice(ADMIN_SYS_CONFIG_KEY),
       fetchSupabaseAdminSlice(ADMIN_SYS_CMS_KEY),
       fetchSupabaseAdminSlice(ADMIN_SYS_USERS_KEY),
@@ -1385,6 +1388,7 @@ async function syncAdminStateFromSupabase() {
       fetchSupabaseAdminSlice(ADMIN_SYS_WALLETS_KEY),
       fetchSupabaseAdminSlice(ADMIN_SYS_GAME_ESCROWS_KEY),
       fetchSupabaseAdminSlice(ADMIN_SYS_TASKS_KEY),
+      fetchSupabaseAdminSlice(ADMIN_SYS_APP_TESTS_KEY),
       fetchSupabaseAdminSlice(ADMIN_SYS_LEDGER_KEY),
     ]);
 
@@ -1518,6 +1522,9 @@ async function syncAdminStateFromSupabase() {
     }
     if (tasksSlice && syncTasksFromSupabaseHook) {
       syncTasksFromSupabaseHook(tasksSlice);
+    }
+    if (appTestsSlice && syncAppTestsFromSupabaseHook) {
+      syncAppTestsFromSupabaseHook(appTestsSlice);
     }
     if (ledgerSlice && syncLedgerFromSupabaseHook) {
       syncLedgerFromSupabaseHook(ledgerSlice);
@@ -7449,6 +7456,1216 @@ app.post('/api/tasks/:taskId/close', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, message: err?.message || 'Failed to close campaign' });
+  }
+});
+
+// ============================================================
+// TESTMYAPP / DEVLAUNCH — GOOGLE PLAY CLOSED TESTING & TESTFLIGHT HUB
+// ============================================================
+const APP_TESTS_FILE = path.join(__dirname, 'data_app_test_campaigns.json');
+
+interface ServerAppTestCheckin {
+  id: string;
+  enrollmentId: string;
+  campaignId: string;
+  dayNumber: number;
+  promptQuestion: string;
+  promptAnswer: string;
+  screenshotUrl?: string;
+  deviceModel: string;
+  createdAt: string;
+}
+
+interface ServerAppTestEnrollment {
+  id: string;
+  campaignId: string;
+  testerId?: string;
+  testerPhone: string;
+  testerName: string;
+  testerAvatar?: string;
+  testerStoreEmail: string;
+  deviceOs: 'android' | 'ios';
+  deviceModel: string;
+  daysCompleted: number;
+  lastCheckinAt?: string | null;
+  feedbackSummary?: string;
+  payoutStatus: 'locked' | 'released' | 'forfeited';
+  payoutAmount: number;
+  payoutReference?: string;
+  creditsEarned: number;
+  checkins: ServerAppTestCheckin[];
+  forfeitedReason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface ServerAppTestCampaign {
+  id: string;
+  developerId?: string;
+  developerPhone: string;
+  developerName: string;
+  developerAvatar?: string;
+  appName: string;
+  packageId?: string;
+  shortDescription: string;
+  testingFocus?: string;
+  dailyPrompts?: string[];
+  platform: 'android_play' | 'ios_testflight';
+  fundingMode: 'escrow' | 'credit_swap';
+  googleGroupUrl?: string;
+  collectTesterEmails: boolean;
+  optInUrl: string;
+  requiredTesters: number;
+  durationDays: number;
+  rewardPerTester: number;
+  totalEscrowLocked: number;
+  remainingEscrow: number;
+  creditsSpent: number;
+  currency: 'NGN' | 'KES' | 'GHS' | 'ZAR';
+  status: 'recruiting' | 'in_progress' | 'completed' | 'closed';
+  enrollments: ServerAppTestEnrollment[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface ServerDevCreditLedger {
+  phoneKey: string;
+  creditsBalance: number;
+  totalEarned: number;
+  totalSpent: number;
+  updatedAt: string;
+}
+
+const serverAppTests = new Map<string, ServerAppTestCampaign>();
+const serverDevCredits = new Map<string, ServerDevCreditLedger>();
+let serverAppTestsUpdatedAt = '';
+
+const DEFAULT_DAILY_TEST_PROMPTS = [
+  'Open the app for 60s and check if the main screen loads cleanly without lag.',
+  'Test sign-in or onboarding navigation — did every button respond smoothly?',
+  'Try switching tabs or opening a detail view. Any layout clipping on your screen?',
+  'Check dark/light readability and font contrast on your device.',
+  'Test offline or slow-network handling briefly and report any frozen spinners.',
+  'Verify forms, inputs, or search behavior — any keyboard overlap issues?',
+  'Check notifications, audio/media, or share sheet responsiveness.',
+  'Mid-run stability check: any crashes, ANRs, or unexpected logouts?',
+  'Test scrolling performance on lists/feeds with your phone.',
+  'Verify back-button / gesture navigation across sub-screens.',
+  'Check battery/memory behavior after a 2-minute active session.',
+  'Test edge cases (empty fields, rapid taps, orientation/resize).',
+  'Review overall polish: what feels confusing or slow to a first-time user?',
+  'Final Day 14 sign-off: would you recommend this build for production release?',
+];
+
+function seedInitialAppTestCampaignsIfEmpty() {
+  if (serverAppTests.size > 0) return;
+  const nowIso = new Date().toISOString();
+  const agcAndroid: ServerAppTestCampaign = {
+    id: 'apptest_agc_android_01',
+    developerId: 'agc_core_team',
+    developerPhone: '+234800000000',
+    developerName: 'AGC Core Engineering',
+    appName: 'AGC (AfriChat) — Super-App Build',
+    packageId: 'com.africhat.agc',
+    shortDescription:
+      'Dogfooding our official Pan-African Super-Messaging, Escrow & DevLaunch release to clear Google Play 14-day closed testing.',
+    testingFocus: 'Test chat speed on LTE/3G, Wallet VTU screen, and daily check-in notifications.',
+    dailyPrompts: DEFAULT_DAILY_TEST_PROMPTS,
+    platform: 'android_play',
+    fundingMode: 'credit_swap',
+    googleGroupUrl: 'https://groups.google.com/g/agc-closed-testers',
+    collectTesterEmails: true,
+    optInUrl: 'https://play.google.com/apps/testing/com.africhat.agc',
+    requiredTesters: 16,
+    durationDays: 14,
+    rewardPerTester: 0,
+    totalEscrowLocked: 0,
+    remainingEscrow: 0,
+    creditsSpent: 16,
+    currency: 'NGN',
+    status: 'recruiting',
+    enrollments: [],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  const agcIos: ServerAppTestCampaign = {
+    id: 'apptest_agc_ios_01',
+    developerId: 'agc_core_team',
+    developerPhone: '+234800000000',
+    developerName: 'AGC Core Engineering',
+    appName: 'AGC iOS — TestFlight Beta',
+    packageId: 'com.africhat.agc.ios',
+    shortDescription:
+      'Help verify iOS Safari/TestFlight safe-area insets, WebRTC audio calls, and smooth scrolling on iPhone & iPad.',
+    testingFocus: 'Check notch/Dynamic Island padding, voice note playback, and dark mode contrast.',
+    dailyPrompts: DEFAULT_DAILY_TEST_PROMPTS,
+    platform: 'ios_testflight',
+    fundingMode: 'credit_swap',
+    collectTesterEmails: true,
+    optInUrl: 'https://testflight.apple.com/join/AGC-Beta',
+    requiredTesters: 15,
+    durationDays: 14,
+    rewardPerTester: 0,
+    totalEscrowLocked: 0,
+    remainingEscrow: 0,
+    creditsSpent: 15,
+    currency: 'NGN',
+    status: 'recruiting',
+    enrollments: [],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  serverAppTests.set(agcAndroid.id, agcAndroid);
+  serverAppTests.set(agcIos.id, agcIos);
+}
+
+try {
+  if (fs.existsSync(APP_TESTS_FILE)) {
+    const raw = JSON.parse(fs.readFileSync(APP_TESTS_FILE, 'utf8'));
+    const list = Array.isArray(raw?.campaigns) ? raw.campaigns : [];
+    for (const c of list) {
+      if (c && c.id) serverAppTests.set(String(c.id), c);
+    }
+    const creditsObj = raw?.credits && typeof raw.credits === 'object' ? raw.credits : {};
+    for (const [k, v] of Object.entries<any>(creditsObj)) {
+      if (v && typeof v === 'object') {
+        serverDevCredits.set(k, {
+          phoneKey: k,
+          creditsBalance: Number(v.creditsBalance || 0),
+          totalEarned: Number(v.totalEarned || 0),
+          totalSpent: Number(v.totalSpent || 0),
+          updatedAt: String(v.updatedAt || new Date().toISOString()),
+        });
+      }
+    }
+    if (raw?.updatedAt) serverAppTestsUpdatedAt = String(raw.updatedAt);
+  }
+} catch (e) {
+  console.warn('Notice loading data_app_test_campaigns.json:', e);
+}
+seedInitialAppTestCampaignsIfEmpty();
+
+function saveAppTestsFile(pushRemote: boolean = true) {
+  try {
+    serverAppTestsUpdatedAt = new Date().toISOString();
+    fs.writeFileSync(
+      APP_TESTS_FILE,
+      JSON.stringify(
+        {
+          campaigns: Array.from(serverAppTests.values()),
+          credits: Object.fromEntries(serverDevCredits.entries()),
+          updatedAt: serverAppTestsUpdatedAt,
+        },
+        null,
+        2
+      )
+    );
+  } catch (e) {
+    console.warn('Notice saving data_app_test_campaigns.json:', e);
+  }
+  if (pushRemote) {
+    pushAppTestsToSupabase();
+  }
+}
+
+let appTestsPushTimer: ReturnType<typeof setTimeout> | null = null;
+function pushAppTestsToSupabase() {
+  if (appTestsPushTimer) clearTimeout(appTestsPushTimer);
+  appTestsPushTimer = setTimeout(() => {
+    const sorted = Array.from(serverAppTests.values())
+      .sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime())
+      .slice(0, 150);
+    upsertSupabaseAdminSlice(ADMIN_SYS_APP_TESTS_KEY, 'AGC_APP_TESTS', {
+      campaigns: sorted,
+      credits: Object.fromEntries(serverDevCredits.entries()),
+      updatedAt: serverAppTestsUpdatedAt || new Date().toISOString(),
+    }).catch(() => {});
+  }, 250);
+}
+
+syncAppTestsFromSupabaseHook = (slice: any) => {
+  if (!slice || typeof slice !== 'object') return;
+  let changed = false;
+  if (Array.isArray(slice.campaigns)) {
+    for (const c of slice.campaigns) {
+      if (!c?.id) continue;
+      const cur = serverAppTests.get(c.id);
+      const remoteTs = new Date(c.updatedAt || c.createdAt || 0).getTime();
+      const localTs = new Date(cur?.updatedAt || cur?.createdAt || 0).getTime();
+      if (!cur || remoteTs > localTs) {
+        serverAppTests.set(c.id, c);
+        changed = true;
+      }
+    }
+  }
+  if (slice.credits && typeof slice.credits === 'object') {
+    for (const [k, v] of Object.entries<any>(slice.credits)) {
+      if (!v) continue;
+      const cur = serverDevCredits.get(k);
+      const remoteTs = new Date(v.updatedAt || 0).getTime();
+      const localTs = new Date(cur?.updatedAt || 0).getTime();
+      if (!cur || remoteTs > localTs) {
+        serverDevCredits.set(k, v);
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    serverAppTestsUpdatedAt = slice.updatedAt || slice._rowUpdatedAt || new Date().toISOString();
+    saveAppTestsFile(false);
+  }
+};
+
+function getOrCreateDevCreditLedger(phone: string): ServerDevCreditLedger {
+  const key = canonicalAdminPhoneKey(phone) || phone.replace(/\D/g, '') || phone;
+  const existing = serverDevCredits.get(key);
+  if (existing) return existing;
+  const fresh: ServerDevCreditLedger = {
+    phoneKey: key,
+    creditsBalance: 0,
+    totalEarned: 0,
+    totalSpent: 0,
+    updatedAt: new Date().toISOString(),
+  };
+  serverDevCredits.set(key, fresh);
+  return fresh;
+}
+
+function isSafeHttpUrl(raw?: string): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+const APP_TEST_CHECKIN_COOLDOWN_MS = 20 * 60 * 60 * 1000; // 20 hours between daily check-ins
+const APP_TEST_MISSED_FORFEIT_MS = 48 * 60 * 60 * 1000; // 2 consecutive missed days -> forfeit slot
+
+function recomputeAppTestCampaignState(campaign: ServerAppTestCampaign) {
+  const list = Array.isArray(campaign.enrollments) ? campaign.enrollments : [];
+  const activeCount = list.filter((e) => e.payoutStatus === 'locked').length;
+  const completedCount = list.filter((e) => e.payoutStatus === 'released').length;
+  if (campaign.status !== 'closed') {
+    if (completedCount >= campaign.requiredTesters) {
+      campaign.status = 'completed';
+    } else if (activeCount + completedCount >= campaign.requiredTesters) {
+      campaign.status = 'in_progress';
+    } else {
+      campaign.status = 'recruiting';
+    }
+  }
+}
+
+function sweepExpiredAppTestEnrollments(saveIfChanged: boolean = true): boolean {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  let anyChanged = false;
+
+  for (const campaign of serverAppTests.values()) {
+    if (campaign.status === 'closed' || campaign.status === 'completed') continue;
+    let campaignChanged = false;
+    for (const enr of campaign.enrollments || []) {
+      if (enr.payoutStatus !== 'locked') continue;
+      if (enr.daysCompleted >= campaign.durationDays) continue;
+      const lastRefMs = new Date(enr.lastCheckinAt || enr.createdAt).getTime();
+      if (Number.isFinite(lastRefMs) && nowMs - lastRefMs > APP_TEST_MISSED_FORFEIT_MS) {
+        enr.payoutStatus = 'forfeited';
+        enr.forfeitedReason = 'Auto-forfeited after missing 2 consecutive daily check-ins (>48h). Slot reopened.';
+        enr.updatedAt = nowIso;
+        campaignChanged = true;
+        anyChanged = true;
+      }
+    }
+    if (campaignChanged) {
+      campaign.updatedAt = nowIso;
+      recomputeAppTestCampaignState(campaign);
+      serverAppTests.set(campaign.id, campaign);
+    }
+  }
+
+  if (anyChanged && saveIfChanged) {
+    saveAppTestsFile(true);
+    io.emit('app_tests_updated', { timestamp: nowIso });
+  }
+  return anyChanged;
+}
+
+function enrichEnrollmentTiming(enr: ServerAppTestEnrollment) {
+  const lastRefMs = enr.lastCheckinAt ? new Date(enr.lastCheckinAt).getTime() : 0;
+  const nextEligibleMs = lastRefMs ? lastRefMs + APP_TEST_CHECKIN_COOLDOWN_MS : 0;
+  const activityBaseMs = new Date(enr.lastCheckinAt || enr.createdAt).getTime();
+  return {
+    ...enr,
+    nextCheckinEligibleAt: nextEligibleMs > Date.now() ? new Date(nextEligibleMs).toISOString() : null,
+    hoursSinceLastActivity: Number.isFinite(activityBaseMs)
+      ? Math.max(0, Math.floor((Date.now() - activityBaseMs) / (1000 * 60 * 60)))
+      : 0,
+  };
+}
+
+function sanitizeAppTestForViewer(campaign: ServerAppTestCampaign, viewerPhone?: string, isAdminView = false) {
+  recomputeAppTestCampaignState(campaign);
+  const allEnrollments = Array.isArray(campaign.enrollments) ? campaign.enrollments : [];
+  const activeTestersCount = allEnrollments.filter((e) => e.payoutStatus === 'locked').length;
+  const completedTestersCount = allEnrollments.filter((e) => e.payoutStatus === 'released').length;
+  const forfeitedTestersCount = allEnrollments.filter((e) => e.payoutStatus === 'forfeited').length;
+
+  const isDev = Boolean(viewerPhone && phonesMatchServer(viewerPhone, campaign.developerPhone));
+  const myEnrRaw = viewerPhone
+    ? allEnrollments.find((e) => phonesMatchServer(viewerPhone, e.testerPhone)) || null
+    : null;
+  const myEnrollment = myEnrRaw ? enrichEnrollmentTiming(myEnrRaw) : null;
+
+  const visibleEnrollments = (isAdminView || isDev)
+    ? allEnrollments.map((e) => ({
+        ...enrichEnrollmentTiming(e),
+        testerPhone: isAdminView ? e.testerPhone : '',
+      }))
+    : allEnrollments.map((e) => ({
+        id: e.id,
+        campaignId: e.campaignId,
+        testerName: e.testerName,
+        testerAvatar: e.testerAvatar,
+        testerPhone: '',
+        testerStoreEmail: '',
+        deviceOs: e.deviceOs,
+        deviceModel: e.deviceModel,
+        daysCompleted: e.daysCompleted,
+        lastCheckinAt: e.lastCheckinAt,
+        payoutStatus: e.payoutStatus,
+        payoutAmount: e.payoutAmount,
+        creditsEarned: e.creditsEarned,
+        checkins: [],
+        createdAt: e.createdAt,
+        updatedAt: e.updatedAt,
+      }));
+
+  return {
+    ...campaign,
+    activeTestersCount,
+    completedTestersCount,
+    forfeitedTestersCount,
+    enrollments: visibleEnrollments,
+    myEnrollment,
+  };
+}
+
+function buildPlayConsoleExportSummary(campaign: ServerAppTestCampaign) {
+  const all = campaign.enrollments || [];
+  const activeOrDone = all.filter((e) => e.payoutStatus !== 'forfeited');
+  const completed = all.filter((e) => e.payoutStatus === 'released' || e.daysCompleted >= campaign.durationDays);
+  const forfeited = all.filter((e) => e.payoutStatus === 'forfeited');
+  const deviceCounts = new Map<string, number>();
+  const feedbackLines: string[] = [];
+
+  for (const enr of all) {
+    const model = (enr.deviceModel || 'Unknown Device').trim();
+    deviceCounts.set(model, (deviceCounts.get(model) || 0) + 1);
+    const notes = (enr.checkins || [])
+      .filter((c) => c.promptAnswer && c.promptAnswer.trim())
+      .map((c) => `Day ${c.dayNumber}: ${c.promptAnswer.trim()}`);
+    if (notes.length > 0) {
+      feedbackLines.push(`- ${enr.testerName} (${model}, ${enr.daysCompleted}/${campaign.durationDays} days): ${notes.slice(-3).join(' | ')}`);
+    } else if (enr.feedbackSummary) {
+      feedbackLines.push(`- ${enr.testerName} (${model}): ${enr.feedbackSummary}`);
+    }
+  }
+
+  const devicesList = Array.from(deviceCounts.entries())
+    .map(([model, count]) => `${model}${count > 1 ? ` (x${count})` : ''}`)
+    .join(', ');
+
+  const totalCheckins = all.reduce((sum, e) => sum + (e.checkins?.length || 0), 0);
+  const retentionPct = activeOrDone.length > 0
+    ? Math.round((completed.length / Math.max(1, all.length)) * 100)
+    : 0;
+
+  const textReport = [
+    `=== GOOGLE PLAY CONSOLE / TESTFLIGHT CLOSED TEST SUMMARY ===`,
+    `App Name: ${campaign.appName}${campaign.packageId ? ` (${campaign.packageId})` : ''}`,
+    `Platform: ${campaign.platform === 'android_play' ? 'Google Play Store Closed Testing' : 'Apple TestFlight'}`,
+    `Test Duration: ${campaign.durationDays} Days Continuous Opt-In`,
+    `Opt-In URL: ${campaign.optInUrl}`,
+    campaign.googleGroupUrl ? `Google Group: ${campaign.googleGroupUrl}` : '',
+    ``,
+    `1. HOW TESTERS WERE RECRUITED & TEST EXECUTION:`,
+    `We recruited ${all.length} real indie testers via the AGC DevLaunch Closed Testing Hub (target buffer: ${campaign.requiredTesters} testers to stay safely above Google Play's 12-tester minimum). Currently ${completed.length} testers have completed the full ${campaign.durationDays}-day continuous streak (${activeOrDone.length} retained/active, ${forfeited.length} forfeited and replaced), generating ${totalCheckins} verified daily check-ins (${retentionPct}% full-run completion).`,
+    ``,
+    `2. DEVICES TESTED:`,
+    devicesList || 'No device telemetry recorded yet.',
+    ``,
+    `3. TESTER FEEDBACK & UX OBSERVATIONS:`,
+    feedbackLines.length > 0 ? feedbackLines.join('\n') : 'No written check-in notes submitted yet.',
+    ``,
+    `4. SUGGESTED RESPONSE FOR "WHAT CHANGES DID YOU MAKE BASED ON FEEDBACK?":`,
+    `Verified layout responsiveness across African budget and mid-range devices (${devicesList || 'multiple screen sizes'}), optimized startup latency on 3G/LTE connections, and addressed navigation/readability notes reported during daily Day 1-${campaign.durationDays} check-ins.`,
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n');
+
+  return {
+    appName: campaign.appName,
+    packageId: campaign.packageId,
+    platform: campaign.platform,
+    durationDays: campaign.durationDays,
+    requiredTesters: campaign.requiredTesters,
+    totalEnrolled: all.length,
+    activeRetained: activeOrDone.length,
+    completedCount: completed.length,
+    forfeitedCount: forfeited.length,
+    totalCheckins,
+    devicesTested: Array.from(deviceCounts.entries()).map(([model, count]) => ({ model, count })),
+    feedbackCount: feedbackLines.length,
+    textReport,
+  };
+}
+
+app.get('/api/app-tests', async (req: Request, res: Response) => {
+  try {
+    await ensureInitialSupabaseSync();
+    sweepExpiredAppTestEnrollments(true);
+    const viewerPhone = String(req.query.viewerPhone || '').trim();
+    const isAdminView = String(req.query.admin || '') === 'true' && isAuthorizedAdminRequest(req);
+    const campaigns = Array.from(serverAppTests.values())
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map((c) => sanitizeAppTestForViewer(c, viewerPhone, isAdminView));
+
+    const creditLedger = viewerPhone ? getOrCreateDevCreditLedger(viewerPhone) : null;
+
+    return res.json({
+      success: true,
+      campaigns,
+      myCredits: creditLedger || { phoneKey: '', creditsBalance: 0, totalEarned: 0, totalSpent: 0, updatedAt: '' },
+      summary: {
+        totalCampaigns: campaigns.length,
+        recruitingCount: campaigns.filter((c) => c.status === 'recruiting').length,
+        androidCount: campaigns.filter((c) => c.platform === 'android_play').length,
+        iosCount: campaigns.filter((c) => c.platform === 'ios_testflight').length,
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err?.message || 'Failed to load app test campaigns' });
+  }
+});
+
+app.post('/api/app-tests/create', async (req: Request, res: Response) => {
+  try {
+    await ensureInitialSupabaseSync();
+    const body = req.body || {};
+    const {
+      developerPhone,
+      developerName,
+      developerAvatar,
+      appName,
+      packageId,
+      shortDescription,
+      testingFocus,
+      platform = 'android_play',
+      fundingMode = 'escrow',
+      googleGroupUrl,
+      collectTesterEmails = true,
+      optInUrl,
+      requiredTesters: rawReqTesters = 15,
+      durationDays: rawDurationDays = 14,
+      rewardPerTester: rawRewardPerTester = 1000,
+      currency = 'NGN',
+    } = body;
+
+    const cleanPhone = String(developerPhone || '').trim();
+    if (!cleanPhone || !verifyUserSession(cleanPhone, req)) {
+      return res.status(401).json({ success: false, message: 'Valid signed-in developer session required.' });
+    }
+
+    const cleanAppName = String(appName || '').trim();
+    const cleanDesc = String(shortDescription || '').trim();
+    const cleanOptIn = String(optInUrl || '').trim();
+    const cleanGroupUrl = googleGroupUrl ? String(googleGroupUrl).trim() : '';
+
+    if (!cleanAppName || cleanAppName.length < 2) {
+      return res.status(400).json({ success: false, message: 'App name is required.' });
+    }
+    if (!cleanDesc || cleanDesc.length < 10) {
+      return res.status(400).json({ success: false, message: 'Enter a clear short description (at least 10 characters).' });
+    }
+    if (!isSafeHttpUrl(cleanOptIn)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Enter a valid http/https Play Store opt-in URL or TestFlight public link.',
+      });
+    }
+    if (cleanGroupUrl && !isSafeHttpUrl(cleanGroupUrl)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Google Group URL must start with http:// or https://.',
+      });
+    }
+
+    const validPlatform: 'android_play' | 'ios_testflight' =
+      platform === 'ios_testflight' ? 'ios_testflight' : 'android_play';
+    const validFunding: 'escrow' | 'credit_swap' =
+      fundingMode === 'credit_swap' ? 'credit_swap' : 'escrow';
+
+    const minTesters = validPlatform === 'android_play' ? 12 : 5;
+    const requiredTesters = Math.min(30, Math.max(minTesters, Math.round(Number(rawReqTesters) || 15)));
+    const durationDays = Math.min(30, Math.max(7, Math.round(Number(rawDurationDays) || 14)));
+    const rewardPerTester =
+      validFunding === 'escrow' ? Math.round(Number(rawRewardPerTester) || 0) : 0;
+
+    if (validFunding === 'escrow' && rewardPerTester < 200) {
+      return res.status(400).json({
+        success: false,
+        message: 'Paid Escrow Bounty requires at least ₦200 per tester.',
+      });
+    }
+
+    const totalEscrow = validFunding === 'escrow' ? requiredTesters * rewardPerTester : 0;
+    const creditsRequired = validFunding === 'credit_swap' ? requiredTesters : 0;
+    const nowIso = new Date().toISOString();
+    const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const campaignId = `apptest_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const match = findUserEntry(cleanPhone);
+    let wallet = getOrCreateServerWallet(cleanPhone);
+
+    if (validFunding === 'escrow') {
+      if (wallet.availableBalance < totalEscrow) {
+        await syncAdminStateFromSupabase().catch(() => {});
+        wallet = getOrCreateServerWallet(cleanPhone);
+      }
+      if (wallet.availableBalance < totalEscrow) {
+        return res.status(400).json({
+          success: false,
+          insufficientFunds: true,
+          availableBalance: wallet.availableBalance,
+          message: `Insufficient AGC Wallet balance. Need ₦${totalEscrow.toLocaleString()} (${requiredTesters} × ₦${rewardPerTester.toLocaleString()}), available ₦${wallet.availableBalance.toLocaleString()}.`,
+        });
+      }
+
+      wallet.availableBalance = Math.max(0, Number(wallet.availableBalance || 0) - totalEscrow);
+      wallet.escrowLockedBalance = Math.max(0, Number(wallet.escrowLockedBalance || 0) + totalEscrow);
+      wallet.updatedAt = nowIso;
+
+      const refId = `APPTEST_${campaignId}`;
+      const escrowTx: ServerWalletTx = {
+        id: `tx_apptest_escrow_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`,
+        userId: match?.user.id,
+        userPhone: match?.user.phoneNumber || wallet.phoneNumber || cleanPhone,
+        userName: match?.user.fullName || String(developerName || 'Developer'),
+        type: 'app_test_escrow',
+        title: `DevLaunch Escrow: ${cleanAppName.slice(0, 38)}`,
+        description: `Locked for ${requiredTesters} ${validPlatform === 'android_play' ? 'Android' : 'iOS'} testers × ₦${rewardPerTester.toLocaleString()} (${durationDays} days)`,
+        amount: totalEscrow,
+        fee: 0,
+        balanceAfter: wallet.availableBalance,
+        currency: (currency || wallet.currency || 'NGN') as any,
+        timestamp: nowStr,
+        createdAt: nowIso,
+        status: 'completed',
+        reference: refId,
+        referenceId: campaignId,
+        channel: 'wallet',
+        metadata: {
+          campaignId,
+          platform: validPlatform,
+          requiredTesters,
+          durationDays,
+          rewardPerTester,
+        },
+      };
+
+      wallet.transactions = [escrowTx, ...wallet.transactions].slice(0, 100);
+      serverWallets.set(wallet.phoneKey, wallet);
+      saveWalletsFile();
+      appendUnifiedLedgerTx(escrowTx);
+
+      if (match) {
+        match.user.walletBalanceNgn = wallet.availableBalance;
+        (match.user as any).updatedAt = nowIso;
+        usersByPhone.set(match.key, match.user);
+        saveUsersFile();
+        pushAdminUserOverrideToSupabase(match.user);
+      }
+      emitWalletUpdateToPhone(cleanPhone, wallet, escrowTx.title, refId);
+    } else {
+      const creditLedger = getOrCreateDevCreditLedger(cleanPhone);
+      if (creditLedger.creditsBalance < creditsRequired) {
+        return res.status(400).json({
+          success: false,
+          insufficientCredits: true,
+          creditsBalance: creditLedger.creditsBalance,
+          message: `You need ${creditsRequired} Test Credits to recruit ${requiredTesters} testers via Credit Swap (you have ${creditLedger.creditsBalance}). Test other apps or use Paid Escrow Bounty!`,
+        });
+      }
+      creditLedger.creditsBalance -= creditsRequired;
+      creditLedger.totalSpent += creditsRequired;
+      creditLedger.updatedAt = nowIso;
+      serverDevCredits.set(creditLedger.phoneKey, creditLedger);
+    }
+
+    const campaign: ServerAppTestCampaign = {
+      id: campaignId,
+      developerId: match?.user.id,
+      developerPhone: match?.user.phoneNumber || cleanPhone,
+      developerName: String(developerName || match?.user.fullName || 'Indie Developer').trim(),
+      developerAvatar: developerAvatar || match?.user.avatarUrl,
+      appName: cleanAppName,
+      packageId: packageId ? String(packageId).trim() : undefined,
+      shortDescription: cleanDesc,
+      testingFocus: testingFocus ? String(testingFocus).trim() : undefined,
+      dailyPrompts: DEFAULT_DAILY_TEST_PROMPTS,
+      platform: validPlatform,
+      fundingMode: validFunding,
+      googleGroupUrl: cleanGroupUrl || undefined,
+      collectTesterEmails: Boolean(collectTesterEmails),
+      optInUrl: cleanOptIn,
+      requiredTesters,
+      durationDays,
+      rewardPerTester,
+      totalEscrowLocked: totalEscrow,
+      remainingEscrow: totalEscrow,
+      creditsSpent: creditsRequired,
+      currency: (currency || 'NGN') as any,
+      status: 'recruiting',
+      enrollments: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    serverAppTests.set(campaign.id, campaign);
+    saveAppTestsFile(true);
+    io.emit('app_tests_updated', { campaignId: campaign.id, timestamp: nowIso });
+
+    return res.json({
+      success: true,
+      campaign: sanitizeAppTestForViewer(campaign, cleanPhone, false),
+      myCredits: getOrCreateDevCreditLedger(cleanPhone),
+      wallet: {
+        availableBalance: wallet.availableBalance,
+        escrowLockedBalance: wallet.escrowLockedBalance,
+        currency: wallet.currency,
+        transactions: getUserMergedTransactions(cleanPhone, undefined, 1000),
+      },
+      message:
+        validFunding === 'escrow'
+          ? `${cleanAppName} launched! ₦${totalEscrow.toLocaleString()} locked in escrow for ${requiredTesters} testers.`
+          : `${cleanAppName} launched via Credit Swap (${creditsRequired} Test Credits spent)!`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err?.message || 'Failed to launch app test campaign' });
+  }
+});
+
+app.post('/api/app-tests/:campaignId/enroll', async (req: Request, res: Response) => {
+  try {
+    await ensureInitialSupabaseSync();
+    sweepExpiredAppTestEnrollments(false);
+    const campaignId = String(req.params.campaignId || '').trim();
+    const campaign = serverAppTests.get(campaignId);
+    if (!campaign) {
+      return res.status(404).json({ success: false, message: 'App testing campaign not found.' });
+    }
+    if (campaign.status === 'closed' || campaign.status === 'completed') {
+      return res.status(400).json({ success: false, message: `Campaign is ${campaign.status}.` });
+    }
+
+    const { testerPhone, testerName, testerAvatar, testerStoreEmail, deviceOs, deviceModel } = req.body || {};
+    const cleanPhone = String(testerPhone || '').trim();
+    if (!cleanPhone || !verifyUserSession(cleanPhone, req)) {
+      return res.status(401).json({ success: false, message: 'Valid signed-in user session required.' });
+    }
+    if (phonesMatchServer(cleanPhone, campaign.developerPhone)) {
+      return res.status(400).json({ success: false, message: 'Developers cannot enroll as testers on their own app.' });
+    }
+
+    const requiredOs: 'android' | 'ios' = campaign.platform === 'ios_testflight' ? 'ios' : 'android';
+    if (deviceOs !== requiredOs) {
+      return res.status(400).json({
+        success: false,
+        message:
+          requiredOs === 'ios'
+            ? 'This TestFlight campaign is strictly restricted to iPhone / iPad (iOS) device profiles.'
+            : 'This Google Play Closed Test requires an Android device profile.',
+      });
+    }
+
+    const cleanEmail = String(testerStoreEmail || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({
+        success: false,
+        message:
+          requiredOs === 'android'
+            ? 'Enter a valid Gmail / Google Play email address.'
+            : 'Enter a valid Apple ID email address.',
+      });
+    }
+
+    const cleanModel = String(deviceModel || '').trim();
+    if (cleanModel.length < 2) {
+      return res.status(400).json({ success: false, message: 'Enter your phone model (e.g. Tecno Camon 30 or iPhone 14).' });
+    }
+
+    const activeOrDone = (campaign.enrollments || []).filter((e) => e.payoutStatus !== 'forfeited');
+    const existingMine = (campaign.enrollments || []).find((e) => phonesMatchServer(cleanPhone, e.testerPhone));
+    if (existingMine && existingMine.payoutStatus !== 'forfeited') {
+      return res.status(400).json({
+        success: false,
+        message: 'You are already enrolled in this app test.',
+      });
+    }
+    if (activeOrDone.length >= campaign.requiredTesters) {
+      return res.status(400).json({
+        success: false,
+        message: 'All tester slots are currently filled. Check back if an inactive tester forfeits!',
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const match = findUserEntry(cleanPhone);
+    const enrollment: ServerAppTestEnrollment = {
+      id: `enr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      campaignId: campaign.id,
+      testerId: match?.user.id,
+      testerPhone: match?.user.phoneNumber || cleanPhone,
+      testerName: String(testerName || match?.user.fullName || 'AGC Tester').trim(),
+      testerAvatar: testerAvatar || match?.user.avatarUrl,
+      testerStoreEmail: cleanEmail,
+      deviceOs: requiredOs,
+      deviceModel: cleanModel,
+      daysCompleted: 0,
+      lastCheckinAt: null,
+      feedbackSummary: '',
+      payoutStatus: 'locked',
+      payoutAmount: campaign.rewardPerTester,
+      creditsEarned: 0,
+      checkins: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    campaign.enrollments = [
+      enrollment,
+      ...(campaign.enrollments || []).filter((e) => !phonesMatchServer(cleanPhone, e.testerPhone)),
+    ];
+    campaign.updatedAt = nowIso;
+    recomputeAppTestCampaignState(campaign);
+    serverAppTests.set(campaign.id, campaign);
+    saveAppTestsFile(true);
+    io.emit('app_tests_updated', { campaignId: campaign.id, timestamp: nowIso });
+
+    return res.json({
+      success: true,
+      enrollment: enrichEnrollmentTiming(enrollment),
+      campaign: sanitizeAppTestForViewer(campaign, cleanPhone, false),
+      message: `Slot claimed! Install ${campaign.appName} and log your Day 1/${campaign.durationDays} check-in.`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err?.message || 'Failed to join test campaign' });
+  }
+});
+
+app.post('/api/app-tests/:campaignId/checkin', async (req: Request, res: Response) => {
+  try {
+    await ensureInitialSupabaseSync();
+    sweepExpiredAppTestEnrollments(false);
+    const campaignId = String(req.params.campaignId || '').trim();
+    const campaign = serverAppTests.get(campaignId);
+    if (!campaign) {
+      return res.status(404).json({ success: false, message: 'App testing campaign not found.' });
+    }
+    if (campaign.status === 'closed') {
+      return res.status(400).json({ success: false, message: 'This campaign has been closed by the developer.' });
+    }
+
+    const { testerPhone, promptAnswer, screenshotUrl } = req.body || {};
+    const cleanPhone = String(testerPhone || '').trim();
+    if (!cleanPhone || !verifyUserSession(cleanPhone, req)) {
+      return res.status(401).json({ success: false, message: 'Valid signed-in user session required.' });
+    }
+
+    const enrollment = (campaign.enrollments || []).find((e) => phonesMatchServer(cleanPhone, e.testerPhone));
+    if (!enrollment) {
+      return res.status(404).json({ success: false, message: 'You are not enrolled in this app test.' });
+    }
+    if (enrollment.payoutStatus === 'forfeited') {
+      return res.status(400).json({
+        success: false,
+        message: enrollment.forfeitedReason || 'Your test slot was forfeited due to missed check-ins.',
+      });
+    }
+    if (enrollment.payoutStatus === 'released' || enrollment.daysCompleted >= campaign.durationDays) {
+      return res.status(400).json({
+        success: false,
+        message: `You already completed all ${campaign.durationDays} days of testing!`,
+      });
+    }
+
+    if (enrollment.lastCheckinAt) {
+      const elapsedMs = Date.now() - new Date(enrollment.lastCheckinAt).getTime();
+      if (elapsedMs < APP_TEST_CHECKIN_COOLDOWN_MS) {
+        const hrsLeft = Math.max(1, Math.ceil((APP_TEST_CHECKIN_COOLDOWN_MS - elapsedMs) / (1000 * 60 * 60)));
+        return res.status(400).json({
+          success: false,
+          cooldownActive: true,
+          message: `Daily check-in already logged today! Next check-in unlocks in ~${hrsLeft}h.`,
+        });
+      }
+    }
+
+    const cleanAnswer = String(promptAnswer || '').trim();
+    const cleanShot = screenshotUrl ? String(screenshotUrl).trim() : '';
+    if (cleanShot && !cleanShot.startsWith('data:image/')) {
+      return res.status(400).json({ success: false, message: 'Invalid screenshot format.' });
+    }
+    if (cleanShot && cleanShot.length > 420 * 1024) {
+      return res.status(400).json({ success: false, message: 'Screenshot too large. Please use a compressed image.' });
+    }
+    if (!cleanShot && cleanAnswer.length < 4) {
+      return res.status(400).json({
+        success: false,
+        message: 'Upload a quick screenshot of the app open OR answer today\'s daily prompt (min 4 chars).',
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const nextDay = enrollment.daysCompleted + 1;
+    const prompts = campaign.dailyPrompts && campaign.dailyPrompts.length > 0 ? campaign.dailyPrompts : DEFAULT_DAILY_TEST_PROMPTS;
+    const promptQuestion = prompts[(nextDay - 1) % prompts.length];
+
+    const checkin: ServerAppTestCheckin = {
+      id: `chk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      enrollmentId: enrollment.id,
+      campaignId: campaign.id,
+      dayNumber: nextDay,
+      promptQuestion,
+      promptAnswer: cleanAnswer || 'Screenshot proof attached',
+      screenshotUrl: cleanShot || undefined,
+      deviceModel: enrollment.deviceModel,
+      createdAt: nowIso,
+    };
+
+    enrollment.daysCompleted = nextDay;
+    enrollment.lastCheckinAt = nowIso;
+    enrollment.checkins = [...(enrollment.checkins || []), checkin];
+    if (cleanAnswer) {
+      enrollment.feedbackSummary = cleanAnswer;
+    }
+    enrollment.updatedAt = nowIso;
+
+    // Award +1 Karma Test Credit per daily check-in (+2 bonus on Day 14 completion)
+    const isCompletedRun = nextDay >= campaign.durationDays;
+    const creditDelta = 1 + (isCompletedRun ? 2 : 0);
+    enrollment.creditsEarned = Number(enrollment.creditsEarned || 0) + creditDelta;
+
+    const testerCredits = getOrCreateDevCreditLedger(cleanPhone);
+    testerCredits.creditsBalance += creditDelta;
+    testerCredits.totalEarned += creditDelta;
+    testerCredits.updatedAt = nowIso;
+    serverDevCredits.set(testerCredits.phoneKey, testerCredits);
+
+    let payoutReleasedAmount = 0;
+    let updatedTesterWallet: ServerWalletRecord | null = null;
+
+    if (isCompletedRun) {
+      enrollment.payoutStatus = 'released';
+      if (
+        campaign.fundingMode === 'escrow' &&
+        campaign.rewardPerTester > 0 &&
+        campaign.remainingEscrow >= campaign.rewardPerTester
+      ) {
+        payoutReleasedAmount = campaign.rewardPerTester;
+        const devWallet = getOrCreateServerWallet(campaign.developerPhone);
+        devWallet.escrowLockedBalance = Math.max(0, Number(devWallet.escrowLockedBalance || 0) - payoutReleasedAmount);
+        devWallet.updatedAt = nowIso;
+        serverWallets.set(devWallet.phoneKey, devWallet);
+
+        const testerWallet = getOrCreateServerWallet(cleanPhone);
+        const testerMatch = findUserEntry(cleanPhone);
+        testerWallet.availableBalance = Math.max(0, Number(testerWallet.availableBalance || 0) + payoutReleasedAmount);
+        testerWallet.updatedAt = nowIso;
+
+        const refId = `APPTESTPAY_${enrollment.id}`;
+        const earnTx: ServerWalletTx = {
+          id: `tx_apptest_earn_${enrollment.id}`,
+          userId: testerMatch?.user.id || enrollment.testerId,
+          userPhone: testerMatch?.user.phoneNumber || testerWallet.phoneNumber || cleanPhone,
+          userName: testerMatch?.user.fullName || enrollment.testerName,
+          type: 'app_test_earn',
+          title: `TestMyApp Payout: ${campaign.appName.slice(0, 38)}`,
+          description: `Completed ${campaign.durationDays}/${campaign.durationDays} days continuous testing (${enrollment.deviceModel})`,
+          amount: payoutReleasedAmount,
+          fee: 0,
+          balanceAfter: testerWallet.availableBalance,
+          currency: campaign.currency || 'NGN',
+          timestamp: nowStr,
+          createdAt: nowIso,
+          status: 'completed',
+          reference: refId,
+          referenceId: campaign.id,
+          channel: 'wallet',
+          metadata: {
+            campaignId: campaign.id,
+            enrollmentId: enrollment.id,
+            daysCompleted: nextDay,
+            deviceModel: enrollment.deviceModel,
+          },
+        };
+
+        testerWallet.transactions = [earnTx, ...testerWallet.transactions.filter((t) => t.id !== earnTx.id)].slice(0, 100);
+        serverWallets.set(testerWallet.phoneKey, testerWallet);
+        saveWalletsFile();
+        appendUnifiedLedgerTx(earnTx);
+        updatedTesterWallet = testerWallet;
+
+        if (testerMatch) {
+          testerMatch.user.walletBalanceNgn = testerWallet.availableBalance;
+          (testerMatch.user as any).updatedAt = nowIso;
+          usersByPhone.set(testerMatch.key, testerMatch.user);
+          saveUsersFile();
+          pushAdminUserOverrideToSupabase(testerMatch.user);
+        }
+
+        enrollment.payoutReference = refId;
+        campaign.remainingEscrow = Math.max(0, Number(campaign.remainingEscrow || 0) - payoutReleasedAmount);
+
+        emitWalletUpdateToPhone(cleanPhone, testerWallet, earnTx.title, refId);
+        emitWalletUpdateToPhone(campaign.developerPhone, devWallet, `Tester payout released (${enrollment.testerName})`, refId);
+        for (const v of getPhoneVariants(cleanPhone)) {
+          io.to(`phone:${v}`).emit('app_test_payout_released', {
+            campaignId: campaign.id,
+            appName: campaign.appName,
+            enrollmentId: enrollment.id,
+            amount: payoutReleasedAmount,
+            currency: campaign.currency || 'NGN',
+            newBalance: testerWallet.availableBalance,
+            reference: refId,
+          });
+        }
+      }
+    }
+
+    campaign.updatedAt = nowIso;
+    recomputeAppTestCampaignState(campaign);
+    serverAppTests.set(campaign.id, campaign);
+    saveAppTestsFile(true);
+    io.emit('app_tests_updated', { campaignId: campaign.id, timestamp: nowIso });
+
+    return res.json({
+      success: true,
+      enrollment: enrichEnrollmentTiming(enrollment),
+      campaign: sanitizeAppTestForViewer(campaign, cleanPhone, false),
+      myCredits: testerCredits,
+      payoutReleased: payoutReleasedAmount,
+      ...(updatedTesterWallet
+        ? {
+            wallet: {
+              availableBalance: updatedTesterWallet.availableBalance,
+              escrowLockedBalance: updatedTesterWallet.escrowLockedBalance,
+              currency: updatedTesterWallet.currency,
+              transactions: getUserMergedTransactions(cleanPhone, undefined, 1000),
+            },
+          }
+        : {}),
+      message: isCompletedRun
+        ? payoutReleasedAmount > 0
+          ? `Day ${nextDay}/${campaign.durationDays} complete! ₦${payoutReleasedAmount.toLocaleString()} released to your AGC Wallet + ${creditDelta} Test Credits earned!`
+          : `Day ${nextDay}/${campaign.durationDays} complete! You earned +${creditDelta} Test Credits!`
+        : `Day ${nextDay}/${campaign.durationDays} logged! +1 Test Credit earned. Keep the app installed until Day ${campaign.durationDays}.`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err?.message || 'Failed to log daily check-in' });
+  }
+});
+
+app.post('/api/app-tests/:campaignId/forfeit', async (req: Request, res: Response) => {
+  try {
+    await ensureInitialSupabaseSync();
+    const campaignId = String(req.params.campaignId || '').trim();
+    const campaign = serverAppTests.get(campaignId);
+    if (!campaign) {
+      return res.status(404).json({ success: false, message: 'App testing campaign not found.' });
+    }
+    const { actorPhone, targetEnrollmentId, reason } = req.body || {};
+    const cleanActor = String(actorPhone || '').trim();
+    if (!cleanActor || !verifyUserSession(cleanActor, req)) {
+      return res.status(401).json({ success: false, message: 'Valid signed-in user session required.' });
+    }
+
+    const isDev = phonesMatchServer(cleanActor, campaign.developerPhone);
+    const targetEnr = targetEnrollmentId
+      ? (campaign.enrollments || []).find((e) => e.id === String(targetEnrollmentId))
+      : (campaign.enrollments || []).find((e) => phonesMatchServer(cleanActor, e.testerPhone));
+
+    if (!targetEnr) {
+      return res.status(404).json({ success: false, message: 'Enrollment not found.' });
+    }
+    const isSelf = phonesMatchServer(cleanActor, targetEnr.testerPhone);
+    if (!isSelf && !isDev && !isAuthorizedAdminRequest(req)) {
+      return res.status(403).json({ success: false, message: 'Only the tester or developer can forfeit this slot.' });
+    }
+    if (targetEnr.payoutStatus === 'released') {
+      return res.status(400).json({ success: false, message: 'Completed payouts cannot be forfeited.' });
+    }
+    if (isDev && !isSelf) {
+      const lastRefMs = new Date(targetEnr.lastCheckinAt || targetEnr.createdAt).getTime();
+      if (Date.now() - lastRefMs < APP_TEST_MISSED_FORFEIT_MS) {
+        return res.status(400).json({
+          success: false,
+          message: 'Developers can only remove a tester after 48 hours of missed daily check-ins.',
+        });
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    targetEnr.payoutStatus = 'forfeited';
+    targetEnr.forfeitedReason = String(reason || (isSelf ? 'Tester opted out / uninstalled early.' : 'Removed for >48h inactivity.')).trim();
+    targetEnr.updatedAt = nowIso;
+    campaign.updatedAt = nowIso;
+    recomputeAppTestCampaignState(campaign);
+    serverAppTests.set(campaign.id, campaign);
+    saveAppTestsFile(true);
+    io.emit('app_tests_updated', { campaignId: campaign.id, timestamp: nowIso });
+
+    return res.json({
+      success: true,
+      campaign: sanitizeAppTestForViewer(campaign, cleanActor, false),
+      message: 'Tester slot forfeited and reopened for a backup tester without paying out the bounty.',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err?.message || 'Failed to forfeit slot' });
+  }
+});
+
+app.post('/api/app-tests/:campaignId/close', async (req: Request, res: Response) => {
+  try {
+    await ensureInitialSupabaseSync();
+    const campaignId = String(req.params.campaignId || '').trim();
+    const campaign = serverAppTests.get(campaignId);
+    if (!campaign) {
+      return res.status(404).json({ success: false, message: 'App testing campaign not found.' });
+    }
+    const { actorPhone } = req.body || {};
+    const cleanActor = String(actorPhone || '').trim();
+    const isAdmin = isAuthorizedAdminRequest(req);
+    if (!isAdmin && (!cleanActor || !verifyUserSession(cleanActor, req) || !phonesMatchServer(cleanActor, campaign.developerPhone))) {
+      return res.status(403).json({ success: false, message: 'Only the developer or Admin can close this campaign.' });
+    }
+    if (campaign.status === 'closed') {
+      return res.json({ success: true, campaign: sanitizeAppTestForViewer(campaign, cleanActor, isAdmin), message: 'Campaign already closed.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const refundAmt = Math.max(0, Math.round(Number(campaign.remainingEscrow || 0)));
+    let devWallet = getOrCreateServerWallet(campaign.developerPhone);
+
+    if (refundAmt > 0 && campaign.fundingMode === 'escrow') {
+      const devMatch = findUserEntry(campaign.developerPhone);
+      devWallet.escrowLockedBalance = Math.max(0, Number(devWallet.escrowLockedBalance || 0) - refundAmt);
+      devWallet.availableBalance = Math.max(0, Number(devWallet.availableBalance || 0) + refundAmt);
+      devWallet.updatedAt = nowIso;
+
+      const refId = `APPTESTREF_${campaign.id}`;
+      const refundTx: ServerWalletTx = {
+        id: `tx_apptest_ref_${campaign.id}`,
+        userId: devMatch?.user.id,
+        userPhone: devMatch?.user.phoneNumber || campaign.developerPhone,
+        userName: devMatch?.user.fullName || campaign.developerName,
+        type: 'refund',
+        title: `DevLaunch Escrow Refund: ${campaign.appName.slice(0, 36)}`,
+        description: 'Unspent closed-testing bounty pool refunded on campaign close',
+        amount: refundAmt,
+        fee: 0,
+        balanceAfter: devWallet.availableBalance,
+        currency: campaign.currency || 'NGN',
+        timestamp: nowStr,
+        createdAt: nowIso,
+        status: 'completed',
+        reference: refId,
+        referenceId: campaign.id,
+        channel: 'wallet',
+        metadata: { campaignId: campaign.id },
+      };
+
+      devWallet.transactions = [refundTx, ...devWallet.transactions].slice(0, 100);
+      serverWallets.set(devWallet.phoneKey, devWallet);
+      saveWalletsFile();
+      appendUnifiedLedgerTx(refundTx);
+      if (devMatch) {
+        devMatch.user.walletBalanceNgn = devWallet.availableBalance;
+        (devMatch.user as any).updatedAt = nowIso;
+        usersByPhone.set(devMatch.key, devMatch.user);
+        saveUsersFile();
+        pushAdminUserOverrideToSupabase(devMatch.user);
+      }
+      emitWalletUpdateToPhone(campaign.developerPhone, devWallet, refundTx.title, refId);
+    }
+
+    let refundedCredits = 0;
+    if (campaign.fundingMode === 'credit_swap') {
+      const completedCount = (campaign.enrollments || []).filter((e) => e.payoutStatus === 'released').length;
+      refundedCredits = Math.max(0, Number(campaign.creditsSpent || 0) - completedCount);
+      if (refundedCredits > 0) {
+        const ledger = getOrCreateDevCreditLedger(campaign.developerPhone);
+        ledger.creditsBalance += refundedCredits;
+        ledger.updatedAt = nowIso;
+        serverDevCredits.set(ledger.phoneKey, ledger);
+      }
+    }
+
+    campaign.remainingEscrow = 0;
+    campaign.status = 'closed';
+    campaign.updatedAt = nowIso;
+    serverAppTests.set(campaign.id, campaign);
+    saveAppTestsFile(true);
+    io.emit('app_tests_updated', { campaignId: campaign.id, timestamp: nowIso });
+
+    return res.json({
+      success: true,
+      campaign: sanitizeAppTestForViewer(campaign, cleanActor, isAdmin),
+      refundAmount: refundAmt,
+      refundedCredits,
+      myCredits: getOrCreateDevCreditLedger(campaign.developerPhone),
+      wallet: {
+        availableBalance: devWallet.availableBalance,
+        escrowLockedBalance: devWallet.escrowLockedBalance,
+        currency: devWallet.currency,
+        transactions: getUserMergedTransactions(campaign.developerPhone, undefined, 1000),
+      },
+      message:
+        refundAmt > 0
+          ? `Campaign closed and ₦${refundAmt.toLocaleString()} unspent escrow refunded.`
+          : refundedCredits > 0
+          ? `Campaign closed and ${refundedCredits} unused Test Credits refunded.`
+          : 'Campaign closed.',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err?.message || 'Failed to close campaign' });
+  }
+});
+
+app.get('/api/app-tests/:campaignId/export', async (req: Request, res: Response) => {
+  try {
+    await ensureInitialSupabaseSync();
+    const campaignId = String(req.params.campaignId || '').trim();
+    const campaign = serverAppTests.get(campaignId);
+    if (!campaign) {
+      return res.status(404).json({ success: false, message: 'App testing campaign not found.' });
+    }
+    const viewerPhone = String(req.query.viewerPhone || '').trim();
+    const isAdmin = isAuthorizedAdminRequest(req);
+    const isDev = Boolean(viewerPhone && phonesMatchServer(viewerPhone, campaign.developerPhone));
+    if (!isAdmin && (!isDev || !verifyUserSession(viewerPhone, req))) {
+      return res.status(403).json({ success: false, message: 'Only the campaign developer can export the Play Console report.' });
+    }
+    return res.json({
+      success: true,
+      exportData: buildPlayConsoleExportSummary(campaign),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err?.message || 'Failed to build Play Console export' });
   }
 });
 
@@ -15614,9 +16831,11 @@ async function startServer() {
       console.log(`📡 WebSocket & User Registry ready (${usersByPhone.size} users loaded)`);
       // Sync Supabase registry & global admin state asynchronously so port binding is never delayed
       purgeExpiredServerStatuses(false);
+      sweepExpiredAppTestEnrollments(false);
       ensureInitialSupabaseSync().catch(() => {});
       syncIntervalRef = setInterval(() => {
         purgeExpiredServerStatuses(true);
+        sweepExpiredAppTestEnrollments(true);
         Promise.all([syncUsersFromSupabase(), syncAdminStateFromSupabase()]).catch(() => {});
       }, 30000);
       resolve();

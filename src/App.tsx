@@ -61,6 +61,7 @@ const DispatchModal = lazyNamed(() => import('./components/DispatchModal'), 'Dis
 const ErrandsModal = lazyNamed(() => import('./components/ErrandsModal'), 'ErrandsModal');
 const JobBoardModal = lazyNamed(() => import('./components/JobBoardModal'), 'JobBoardModal');
 const TaskToEarnModal = lazyNamed(() => import('./components/TaskToEarnModal'), 'TaskToEarnModal');
+const TestMyAppModal = lazyNamed(() => import('./components/TestMyAppModal'), 'TestMyAppModal');
 const SecurityModal = lazyNamed(() => import('./components/SecurityModal'), 'SecurityModal');
 const ServicesBookingModal = lazyNamed(() => import('./components/ServicesBookingModal'), 'ServicesBookingModal');
 const SendBillModal = lazyNamed(() => import('./components/SendBillModal'), 'SendBillModal');
@@ -133,6 +134,7 @@ const AppContent: React.FC = () => {
     isErrandsModalOpen,
     isJobBoardModalOpen,
     isTaskEarnModalOpen,
+    isTestMyAppModalOpen,
     isSecurityModalOpen,
     isServicesModalOpen,
     isSendBillModalOpen,
@@ -512,6 +514,7 @@ const AppContent: React.FC = () => {
           {isFeatureEnabled('errands') && isErrandsModalOpen && <ErrandsModal />}
           {isFeatureEnabled('jobs') && isJobBoardModalOpen && <JobBoardModal />}
           {isFeatureEnabled('wallet') && isTaskEarnModalOpen && <TaskToEarnModal />}
+          {isFeatureEnabled('testMyApp') && isTestMyAppModalOpen && <TestMyAppModal />}
           {isFeatureEnabled('securityPin') && isSecurityModalOpen && <SecurityModal />}
 
           {/* Services Booking, Send My Bill & Payroll Auto-Debit */}

@@ -87,6 +87,8 @@ export type WalletTransactionType =
   | 'outside_payout'
   | 'task_stake'
   | 'task_earn'
+  | 'app_test_escrow'
+  | 'app_test_earn'
   | 'referral_bonus'
   | 'refund';
 
@@ -1698,6 +1700,7 @@ export interface FeatureFlags {
   ajo: boolean;             // requires wallet
   payroll: boolean;         // requires wallet
   tasks?: boolean;          // requires wallet
+  testMyApp?: boolean;      // TestMyApp / DevLaunch closed testing hub
 }
 
 export interface CmsAnnouncement {
@@ -1935,6 +1938,84 @@ export interface TaskBountyCampaign {
   createdAt: string;
   updatedAt: string;
 }
+
+// 34. TestMyApp / DevLaunch (Google Play Closed Testing & Apple TestFlight Hub)
+export type AppTestPlatform = 'android_play' | 'ios_testflight';
+export type AppTestFundingMode = 'escrow' | 'credit_swap';
+export type AppTestCampaignStatus = 'recruiting' | 'in_progress' | 'completed' | 'closed';
+export type AppTestPayoutStatus = 'locked' | 'released' | 'forfeited';
+export type AppTestDeviceOs = 'android' | 'ios';
+
+export interface AppTestCheckin {
+  id: string;
+  enrollmentId: string;
+  campaignId: string;
+  dayNumber: number;
+  promptQuestion: string;
+  promptAnswer: string;
+  screenshotUrl?: string;
+  deviceModel: string;
+  createdAt: string;
+}
+
+export interface AppTestEnrollment {
+  id: string;
+  campaignId: string;
+  testerId?: string;
+  testerPhone: string;
+  testerName: string;
+  testerAvatar?: string;
+  testerStoreEmail: string;
+  deviceOs: AppTestDeviceOs;
+  deviceModel: string;
+  daysCompleted: number;
+  lastCheckinAt?: string | null;
+  nextCheckinEligibleAt?: string | null;
+  hoursSinceLastActivity?: number;
+  feedbackSummary?: string;
+  payoutStatus: AppTestPayoutStatus;
+  payoutAmount: number;
+  payoutReference?: string;
+  creditsEarned: number;
+  checkins: AppTestCheckin[];
+  forfeitedReason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AppTestCampaign {
+  id: string;
+  developerId?: string;
+  developerPhone: string;
+  developerName: string;
+  developerAvatar?: string;
+  appName: string;
+  packageId?: string;
+  shortDescription: string;
+  testingFocus?: string;
+  dailyPrompts?: string[];
+  platform: AppTestPlatform;
+  fundingMode: AppTestFundingMode;
+  googleGroupUrl?: string;
+  collectTesterEmails: boolean;
+  optInUrl: string;
+  requiredTesters: number;
+  durationDays: number;
+  rewardPerTester: number;
+  totalEscrowLocked: number;
+  remainingEscrow: number;
+  creditsSpent: number;
+  currency: CurrencyCode;
+  status: AppTestCampaignStatus;
+  activeTestersCount: number;
+  completedTestersCount: number;
+  forfeitedTestersCount: number;
+  enrollments: AppTestEnrollment[];
+  myEnrollment?: AppTestEnrollment | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 
 
 

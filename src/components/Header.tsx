@@ -36,6 +36,7 @@ import {
   Search,
   PawPrint,
   ShoppingBag,
+  Rocket,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { NineDotsIcon } from './NineDotsIcon';
@@ -63,6 +64,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenLanguageModal }) => {
     setIsDispatchModalOpen,
     setIsJobBoardModalOpen,
     setIsTaskEarnModalOpen,
+    setIsTestMyAppModalOpen,
     setIsContactsModalOpen,
     setIsAuthModalOpen,
     setIsServicesModalOpen,
@@ -201,6 +203,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenLanguageModal }) => {
                     const allTools: { label: string; sub: string; icon: React.ElementType; action: () => void; cat: 'finance' | 'services' | 'tools'; featureKey?: string }[] = [
                       { label: 'Wallet', sub: 'Paystack & Escrow', icon: Wallet, action: () => setIsWalletModalOpen(true), cat: 'finance', featureKey: 'wallet' },
                       { label: 'Task to Earn', sub: 'Micro-Tasks · 70% Pool', icon: Coins, action: () => setIsTaskEarnModalOpen(true), cat: 'finance', featureKey: 'wallet' },
+                      { label: 'TestMyApp', sub: 'Play & TestFlight', icon: Rocket, action: () => setIsTestMyAppModalOpen(true), cat: 'tools', featureKey: 'testMyApp' },
                       { label: 'Send My Bill', sub: 'AGC Features Only', icon: Receipt, action: () => setIsSendBillModalOpen(true), cat: 'finance', featureKey: 'wallet' },
                       { label: 'Artisan Hub', sub: '₦5k · Book Skill', icon: Wrench, action: () => setIsServicesModalOpen(true), cat: 'services', featureKey: 'artisan' },
                       { label: 'Errands', sub: 'Runners & Market', icon: ShoppingBag, action: () => setIsErrandsModalOpen(true), cat: 'services', featureKey: 'errands' },

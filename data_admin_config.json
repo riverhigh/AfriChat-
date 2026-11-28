@@ -43,8 +43,9 @@
     "ajo": true,
     "payroll": true,
     "p2pTransfers": true,
-    "delayedSend": true
+    "delayedSend": true,
+    "testMyApp": true
   },
   "activeBroadcast": null,
-  "updatedAt": "2026-11-18T19:55:42.524Z"
+  "updatedAt": "2026-11-28T14:46:57.755Z"
 }

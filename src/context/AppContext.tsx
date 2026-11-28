@@ -1557,6 +1557,9 @@ interface AppContextType {
   // 12b. Task-to-Earn Micro-Task Bounty Campaigns
   isTaskEarnModalOpen: boolean;
   setIsTaskEarnModalOpen: (val: boolean) => void;
+  // 12c. TestMyApp / DevLaunch Closed Testing Hub
+  isTestMyAppModalOpen: boolean;
+  setIsTestMyAppModalOpen: (val: boolean) => void;
   // 13. Security Settings (Payment PIN & Security Questions)
   securitySettings: SecuritySettings;
   setPaymentPin: (pin: string) => void;
@@ -6926,6 +6929,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isJobBoardModalOpen, setIsJobBoardModalOpen] = useState(false);
   const [isPostJobModalOpen, setIsPostJobModalOpen] = useState(false);
   const [isTaskEarnModalOpen, setIsTaskEarnModalOpen] = useState(false);
+  const [isTestMyAppModalOpen, setIsTestMyAppModalOpen] = useState(false);
 
   // 13. Security Settings (Payment PIN & Security Questions — NO default PIN)
   const getSecurityStorageKey = (phone?: string) =>
@@ -23150,6 +23154,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       refreshWalletFromServer().catch(() => {});
     };
 
+    const onAppTestPayoutReleased = (payload: any) => {
+      if (!payload) return;
+      const amt = Number(payload.amount || 0);
+      if (amt > 0) {
+        triggerCreditAlert({
+          id: payload.reference || `apptestpay_${payload.enrollmentId || Date.now()}`,
+          amount: amt,
+          currency: payload.currency || 'NGN',
+          newBalance: Number(payload.newBalance || walletRef.current?.availableBalance || 0),
+          category: 'payout',
+          categoryLabel: 'DevLaunch 14-Day Bounty Released',
+          title: payload.appName || 'App Testing Streak Completed',
+          subtitle: 'Completed 14-day closed testing streak — spend via VTU or Wallet',
+        });
+      }
+      refreshWalletFromServer().catch(() => {});
+    };
+
     socket.on('admin_config_updated', onConfig);
     socket.on('admin_features_updated', onFeatures);
     socket.on('admin_cms_updated', onCms);
@@ -23160,6 +23182,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     socket.on('user_updated', onUserUpdated);
     socket.on('wallet_updated', onWalletUpdatedEvent);
     socket.on('task_payout_released', onTaskPayoutReleased);
+    socket.on('app_test_payout_released', onAppTestPayoutReleased);
     socket.on('escrow_order_updated', onEscrowOrderUpdated);
     socket.on('professionals_updated', onProfessionalsUpdated);
     socket.on('force_logout', onKickEvent);
@@ -23277,6 +23300,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       socket.off('user_updated', onUserUpdated);
       socket.off('wallet_updated', onWalletUpdatedEvent);
       socket.off('task_payout_released', onTaskPayoutReleased);
+      socket.off('app_test_payout_released', onAppTestPayoutReleased);
       socket.off('escrow_order_updated', onEscrowOrderUpdated);
       socket.off('professionals_updated', onProfessionalsUpdated);
       socket.off('force_logout', onKickEvent);
@@ -24952,6 +24976,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // 12b. Task-to-Earn Micro-Task Bounty Campaigns
         isTaskEarnModalOpen,
         setIsTaskEarnModalOpen,
+        // 12c. TestMyApp / DevLaunch Closed Testing Hub
+        isTestMyAppModalOpen,
+        setIsTestMyAppModalOpen,
         // 13. Security Settings (Payment PIN & Security Questions)
         securitySettings,
         setPaymentPin,
